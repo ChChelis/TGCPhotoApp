@@ -1,12 +1,18 @@
 package dev.tcgphotoapp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,6 +20,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -55,16 +62,21 @@ import java.util.Map;
 public class MainActivity extends Activity {
     private static final int REQUEST_IMAGE_CAPTURE = 1001;
     private static final String FREE_MODE = "Modo Livre";
+    private static final String PREFS = "tcg_photo_app";
+    private static final String PREF_PATTERNS = "title_patterns";
+    private static final String PREF_REINFORCE = "reinforce_enabled";
     private static final String[] QUALITIES = new String[] {"NM", "SP", "MP", "HP", "D"};
 
     private final Map<String, CardInfo> cardsByKey = new HashMap<>();
     private final List<String> allEditions = new ArrayList<>();
     private final List<ResultRow> resultRows = new ArrayList<>();
+    private final List<TitlePattern> titlePatterns = new ArrayList<>();
     private LinearLayout root;
     private LinearLayout resultsContainer;
     private Spinner defaultEditionSpinner;
     private Spinner defaultQualitySpinner;
     private CheckBox defaultFoilCheck;
+    private CheckBox reinforceCheck;
     private ImageView photoPreview;
     private Button rotateButton;
     private ProgressBar progressBar;
@@ -72,10 +84,12 @@ public class MainActivity extends Activity {
     private Uri photoUri;
     private File photoFile;
     private int manualRotation;
+    private List<DetectedTitleFrame> lastDetectedFrames = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        loadTitlePatterns();
         setContentView(buildLoadingLayout());
         loadLocalData();
     }
@@ -199,6 +213,18 @@ public class MainActivity extends Activity {
         defaultFoilCheck.setText("Foil");
         defaultsLine.addView(defaultFoilCheck, fixed(dp(96)));
 
+        reinforceCheck = new CheckBox(this);
+        reinforceCheck.setText("Verificar frame e alimentar reforço");
+        reinforceCheck.setChecked(getPreferences().getBoolean(PREF_REINFORCE, true));
+        reinforceCheck.setOnCheckedChangeListener((buttonView, isChecked) ->
+                getPreferences().edit().putBoolean(PREF_REINFORCE, isChecked).apply());
+        root.addView(reinforceCheck, matchWrap());
+
+        Button patternsButton = new Button(this);
+        patternsButton.setText("Editar padrões de frame");
+        patternsButton.setOnClickListener(v -> showPatternsMenu());
+        root.addView(patternsButton, matchWrap());
+
         Button captureButton = new Button(this);
         captureButton.setText("Tirar foto");
         captureButton.setOnClickListener(v -> capturePhoto());
@@ -289,7 +315,14 @@ public class MainActivity extends Activity {
                     : InputImage.fromBitmap(loadRotatedBitmap(manualRotation), 0);
             TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
             recognizer.process(image)
-                    .addOnSuccessListener(result -> showResults(findCards(result)))
+                    .addOnSuccessListener(result -> {
+                        ScanResult scanResult = findCards(result, image.getWidth(), image.getHeight());
+                        showResults(scanResult.cards);
+                        lastDetectedFrames = scanResult.frames;
+                        if (reinforceCheck != null && reinforceCheck.isChecked()) {
+                            showFrameReview(scanResult.frames);
+                        }
+                    })
                     .addOnFailureListener(e -> setStatus("Falha no OCR: " + e.getMessage()))
                     .addOnCompleteListener(task -> setBusy(false));
         } catch (IOException e) {
@@ -298,14 +331,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private List<CardScan> findCards(Text result) {
+    private ScanResult findCards(Text result, int imageWidth, int imageHeight) {
         Map<String, CardScan> grouped = new LinkedHashMap<>();
+        List<DetectedTitleFrame> frames = new ArrayList<>();
+        int width = Math.max(1, imageWidth);
+        int height = Math.max(1, imageHeight);
         for (Text.TextBlock block : result.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
+                Rect box = line.getBoundingBox();
+                if (box == null) {
+                    continue;
+                }
                 CardInfo info = cardsByKey.get(normalizeKey(line.getText()));
                 if (info == null) {
                     continue;
                 }
+                DetectedTitleFrame frame = detectTitleFrame(box, width, height);
+                if (frame == null) {
+                    continue;
+                }
+                frames.add(frame);
                 String key = normalizeKey(info.name);
                 CardScan scan = grouped.get(key);
                 if (scan == null) {
@@ -315,7 +360,242 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        return new ArrayList<>(grouped.values());
+        return new ScanResult(new ArrayList<>(grouped.values()), frames);
+    }
+
+    private DetectedTitleFrame detectTitleFrame(Rect box, int imageWidth, int imageHeight) {
+        RectF normalized = normalizeRect(box, imageWidth, imageHeight);
+        float centerX = (normalized.left + normalized.right) / 2f;
+        float centerY = (normalized.top + normalized.bottom) / 2f;
+        for (TitlePattern pattern : titlePatterns) {
+            if (pattern.contains(centerX, centerY)) {
+                return new DetectedTitleFrame(pattern, normalized, false);
+            }
+        }
+        for (TitlePattern pattern : titlePatterns) {
+            if (pattern.isSimilarTitleLine(normalized)) {
+                return new DetectedTitleFrame(pattern, normalized, true);
+            }
+        }
+        return null;
+    }
+
+    private RectF normalizeRect(Rect rect, int imageWidth, int imageHeight) {
+        return new RectF(
+                clamp(rect.left / (float) imageWidth),
+                clamp(rect.top / (float) imageHeight),
+                clamp(rect.right / (float) imageWidth),
+                clamp(rect.bottom / (float) imageHeight)
+        );
+    }
+
+    private float clamp(float value) {
+        return Math.max(0f, Math.min(1f, value));
+    }
+
+    private SharedPreferences getPreferences() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    private void loadTitlePatterns() {
+        titlePatterns.clear();
+        String saved = getPreferences().getString(PREF_PATTERNS, "");
+        if (saved != null && !saved.trim().isEmpty()) {
+            for (String row : saved.split("\n")) {
+                TitlePattern pattern = TitlePattern.fromStorage(row);
+                if (pattern != null) {
+                    titlePatterns.add(pattern);
+                }
+            }
+        }
+        if (titlePatterns.isEmpty()) {
+            titlePatterns.add(new TitlePattern("Frame padrão", 0.07f, 0.055f, 0.93f, 0.18f, 0, 0, "Criado como padrão inicial."));
+            saveTitlePatterns();
+        }
+    }
+
+    private void saveTitlePatterns() {
+        StringBuilder builder = new StringBuilder();
+        for (TitlePattern pattern : titlePatterns) {
+            if (builder.length() > 0) {
+                builder.append('\n');
+            }
+            builder.append(pattern.toStorage());
+        }
+        getPreferences().edit().putString(PREF_PATTERNS, builder.toString()).apply();
+    }
+
+    private String confidenceLabel(TitlePattern pattern) {
+        return pattern.confidence() + "% (" + pattern.positives + "+/" + pattern.negatives + "-)";
+    }
+
+    private void showFrameReview(List<DetectedTitleFrame> frames) {
+        if (photoFile == null || frames.isEmpty()) {
+            return;
+        }
+        try {
+            Bitmap bitmap = loadRotatedBitmap(manualRotation);
+            FramePreviewView preview = new FramePreviewView(this, bitmap, frames);
+            LinearLayout layout = new LinearLayout(this);
+            layout.setOrientation(LinearLayout.VERTICAL);
+            layout.setPadding(dp(12), dp(12), dp(12), dp(8));
+
+            TextView title = new TextView(this);
+            title.setText("Confira os frames de título");
+            title.setTextSize(18);
+            layout.addView(title, matchWrap());
+
+            TextView info = new TextView(this);
+            info.setText("Verde: frame fixo. Azul: região similar detectada.");
+            info.setTextSize(13);
+            layout.addView(info, matchWrap());
+
+            layout.addView(preview, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)));
+
+            AlertDialog dialog = new AlertDialog.Builder(this)
+                    .setView(layout)
+                    .setPositiveButton("Confirmar", (d, which) -> confirmFrames(frames))
+                    .setNegativeButton("Corrigir", null)
+                    .setNeutralButton("Padrões", null)
+                    .create();
+            dialog.setOnShowListener(d -> {
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+                    dialog.dismiss();
+                    showFrameEditor(null);
+                });
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> showPatternsMenu());
+            });
+            dialog.show();
+        } catch (IOException e) {
+            setStatus("Não foi possível revisar frame: " + e.getMessage());
+        }
+    }
+
+    private void confirmFrames(List<DetectedTitleFrame> frames) {
+        Map<TitlePattern, Integer> hits = new HashMap<>();
+        for (DetectedTitleFrame frame : frames) {
+            hits.put(frame.pattern, hits.getOrDefault(frame.pattern, 0) + 1);
+        }
+        for (Map.Entry<TitlePattern, Integer> entry : hits.entrySet()) {
+            TitlePattern pattern = entry.getKey();
+            pattern.positives += entry.getValue();
+            pattern.addLog("+" + entry.getValue() + " confirmação(ões)");
+        }
+        saveTitlePatterns();
+        setStatus("Frames confirmados. Confiança atualizada.");
+    }
+
+    private void showFrameEditor(@Nullable TitlePattern source) {
+        if (photoFile == null) {
+            toast("Tire uma foto antes de ajustar um frame.");
+            return;
+        }
+        try {
+            Bitmap bitmap = loadRotatedBitmap(manualRotation);
+            TitlePattern base = source == null ? titlePatterns.get(0) : source;
+            EditableFrameView editor = new EditableFrameView(this, bitmap, new RectF(base.left, base.top, base.right, base.bottom));
+            LinearLayout layout = new LinearLayout(this);
+            layout.setOrientation(LinearLayout.VERTICAL);
+            layout.setPadding(dp(12), dp(12), dp(12), dp(8));
+
+            EditText nameInput = new EditText(this);
+            nameInput.setSingleLine(true);
+            nameInput.setHint("Nome do padrão");
+            nameInput.setText(source == null ? nextPatternName() : source.name);
+            layout.addView(nameInput, matchWrap());
+
+            TextView help = new TextView(this);
+            help.setText("Arraste a caixa ou os cantos para cobrir só o título.");
+            help.setTextSize(13);
+            layout.addView(help, matchWrap());
+
+            layout.addView(editor, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(380)));
+
+            new AlertDialog.Builder(this)
+                    .setTitle(source == null ? "Novo frame" : "Editar frame")
+                    .setView(layout)
+                    .setPositiveButton("Salvar", (dialog, which) -> saveEditedFrame(source, nameInput.getText().toString(), editor.getNormalizedRect()))
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+        } catch (IOException e) {
+            setStatus("Não foi possível editar frame: " + e.getMessage());
+        }
+    }
+
+    private String nextPatternName() {
+        return "Frame " + (titlePatterns.size() + 1);
+    }
+
+    private void saveEditedFrame(@Nullable TitlePattern source, String name, RectF rect) {
+        String cleanName = name == null || name.trim().isEmpty() ? nextPatternName() : name.trim();
+        if (source == null) {
+            TitlePattern pattern = new TitlePattern(cleanName, rect.left, rect.top, rect.right, rect.bottom, 0, 1, "Criado por correção manual.");
+            titlePatterns.add(pattern);
+        } else {
+            source.name = cleanName;
+            source.left = rect.left;
+            source.top = rect.top;
+            source.right = rect.right;
+            source.bottom = rect.bottom;
+            source.negatives++;
+            source.addLog("Correção manual do frame.");
+        }
+        saveTitlePatterns();
+        setStatus("Padrão de frame salvo.");
+    }
+
+    private void showPatternsMenu() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(dp(12), dp(8), dp(12), dp(8));
+        for (TitlePattern pattern : titlePatterns) {
+            TextView item = menuItem(pattern.name + " - confiança " + confidenceLabel(pattern));
+            item.setOnClickListener(v -> showPatternDetails(pattern));
+            layout.addView(item, matchWrap());
+        }
+        Button add = new Button(this);
+        add.setText("Novo padrão pela foto atual");
+        add.setOnClickListener(v -> showFrameEditor(null));
+        layout.addView(add, matchWrap());
+
+        new AlertDialog.Builder(this)
+                .setTitle("Padrões de frame")
+                .setView(layout)
+                .setNegativeButton("Fechar", null)
+                .show();
+    }
+
+    private void showPatternDetails(TitlePattern pattern) {
+        StringBuilder message = new StringBuilder();
+        message.append("Confiança: ").append(confidenceLabel(pattern)).append("\n\n");
+        message.append("Área: ")
+                .append(String.format(Locale.US, "%.2f, %.2f, %.2f, %.2f", pattern.left, pattern.top, pattern.right, pattern.bottom))
+                .append("\n\nLog:\n")
+                .append(pattern.log.replace(";", "\n"));
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(pattern.name)
+                .setMessage(message.toString())
+                .setPositiveButton("Editar", null)
+                .setNegativeButton("Fechar", null)
+                .setNeutralButton(titlePatterns.size() > 1 ? "Excluir" : "Padrão base", null)
+                .create();
+        dialog.setOnShowListener(d -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                dialog.dismiss();
+                showFrameEditor(pattern);
+            });
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+                if (titlePatterns.size() <= 1) {
+                    toast("Mantenha ao menos um padrão.");
+                    return;
+                }
+                titlePatterns.remove(pattern);
+                saveTitlePatterns();
+                dialog.dismiss();
+                setStatus("Padrão excluído.");
+            });
+        });
+        dialog.show();
     }
 
     private void showResults(List<CardScan> cards) {
@@ -568,6 +848,306 @@ public class MainActivity extends Activity {
     private int getStatusBarHeight() {
         int resourceId = getResources().getIdentifier("status_bar_height", "dimen", "android");
         return resourceId > 0 ? getResources().getDimensionPixelSize(resourceId) : 0;
+    }
+
+    private class FramePreviewView extends View {
+        private final Bitmap bitmap;
+        private final List<DetectedTitleFrame> frames;
+        private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        FramePreviewView(Activity context, Bitmap bitmap, List<DetectedTitleFrame> frames) {
+            super(context);
+            this.bitmap = bitmap;
+            this.frames = frames;
+            framePaint.setStyle(Paint.Style.STROKE);
+            framePaint.setStrokeWidth(dp(3));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            DrawBounds bounds = drawBitmap(canvas, bitmap, imagePaint, this);
+            for (DetectedTitleFrame frame : frames) {
+                framePaint.setColor(frame.inferred ? Color.rgb(20, 120, 220) : Color.rgb(0, 150, 70));
+                canvas.drawRect(toViewRect(frame.rect, bounds), framePaint);
+            }
+        }
+    }
+
+    private class EditableFrameView extends View {
+        private static final int NONE = 0;
+        private static final int MOVE = 1;
+        private static final int TOP_LEFT = 2;
+        private static final int TOP_RIGHT = 3;
+        private static final int BOTTOM_LEFT = 4;
+        private static final int BOTTOM_RIGHT = 5;
+
+        private final Bitmap bitmap;
+        private final RectF rect;
+        private final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private DrawBounds lastBounds;
+        private int mode = NONE;
+        private float lastX;
+        private float lastY;
+
+        EditableFrameView(Activity context, Bitmap bitmap, RectF rect) {
+            super(context);
+            this.bitmap = bitmap;
+            this.rect = rect;
+            framePaint.setStyle(Paint.Style.STROKE);
+            framePaint.setStrokeWidth(dp(3));
+            framePaint.setColor(Color.rgb(220, 60, 20));
+        }
+
+        RectF getNormalizedRect() {
+            normalizeEditableRect();
+            return new RectF(rect);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            lastBounds = drawBitmap(canvas, bitmap, imagePaint, this);
+            RectF viewRect = toViewRect(rect, lastBounds);
+            canvas.drawRect(viewRect, framePaint);
+            Paint handlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            handlePaint.setColor(Color.rgb(220, 60, 20));
+            float radius = dp(7);
+            canvas.drawCircle(viewRect.left, viewRect.top, radius, handlePaint);
+            canvas.drawCircle(viewRect.right, viewRect.top, radius, handlePaint);
+            canvas.drawCircle(viewRect.left, viewRect.bottom, radius, handlePaint);
+            canvas.drawCircle(viewRect.right, viewRect.bottom, radius, handlePaint);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (lastBounds == null) {
+                return true;
+            }
+            float x = event.getX();
+            float y = event.getY();
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                mode = hitMode(x, y);
+                lastX = x;
+                lastY = y;
+                return true;
+            }
+            if (event.getAction() == MotionEvent.ACTION_MOVE) {
+                float dx = (x - lastX) / lastBounds.width();
+                float dy = (y - lastY) / lastBounds.height();
+                applyDrag(dx, dy);
+                lastX = x;
+                lastY = y;
+                invalidate();
+                return true;
+            }
+            if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
+                mode = NONE;
+                return true;
+            }
+            return true;
+        }
+
+        private int hitMode(float x, float y) {
+            RectF viewRect = toViewRect(rect, lastBounds);
+            float hit = dp(28);
+            if (distance(x, y, viewRect.left, viewRect.top) <= hit) return TOP_LEFT;
+            if (distance(x, y, viewRect.right, viewRect.top) <= hit) return TOP_RIGHT;
+            if (distance(x, y, viewRect.left, viewRect.bottom) <= hit) return BOTTOM_LEFT;
+            if (distance(x, y, viewRect.right, viewRect.bottom) <= hit) return BOTTOM_RIGHT;
+            return viewRect.contains(x, y) ? MOVE : NONE;
+        }
+
+        private void applyDrag(float dx, float dy) {
+            if (mode == MOVE) {
+                rect.offset(dx, dy);
+            } else if (mode == TOP_LEFT) {
+                rect.left += dx;
+                rect.top += dy;
+            } else if (mode == TOP_RIGHT) {
+                rect.right += dx;
+                rect.top += dy;
+            } else if (mode == BOTTOM_LEFT) {
+                rect.left += dx;
+                rect.bottom += dy;
+            } else if (mode == BOTTOM_RIGHT) {
+                rect.right += dx;
+                rect.bottom += dy;
+            }
+            normalizeEditableRect();
+        }
+
+        private void normalizeEditableRect() {
+            if (rect.left > rect.right) {
+                float tmp = rect.left;
+                rect.left = rect.right;
+                rect.right = tmp;
+            }
+            if (rect.top > rect.bottom) {
+                float tmp = rect.top;
+                rect.top = rect.bottom;
+                rect.bottom = tmp;
+            }
+            float width = Math.max(0.04f, rect.width());
+            float height = Math.max(0.02f, rect.height());
+            rect.left = clamp(rect.left);
+            rect.top = clamp(rect.top);
+            rect.right = clamp(rect.left + width);
+            rect.bottom = clamp(rect.top + height);
+        }
+
+        private float distance(float x1, float y1, float x2, float y2) {
+            float dx = x1 - x2;
+            float dy = y1 - y2;
+            return (float) Math.sqrt(dx * dx + dy * dy);
+        }
+    }
+
+    private DrawBounds drawBitmap(Canvas canvas, Bitmap bitmap, Paint paint, View view) {
+        float viewWidth = Math.max(1, view.getWidth());
+        float viewHeight = Math.max(1, view.getHeight());
+        float scale = Math.min(viewWidth / bitmap.getWidth(), viewHeight / bitmap.getHeight());
+        float width = bitmap.getWidth() * scale;
+        float height = bitmap.getHeight() * scale;
+        float left = (viewWidth - width) / 2f;
+        float top = (viewHeight - height) / 2f;
+        RectF dest = new RectF(left, top, left + width, top + height);
+        canvas.drawColor(Color.rgb(245, 245, 245));
+        canvas.drawBitmap(bitmap, null, dest, paint);
+        return new DrawBounds(left, top, width, height);
+    }
+
+    private RectF toViewRect(RectF normalized, DrawBounds bounds) {
+        return new RectF(
+                bounds.left + normalized.left * bounds.width,
+                bounds.top + normalized.top * bounds.height,
+                bounds.left + normalized.right * bounds.width,
+                bounds.top + normalized.bottom * bounds.height
+        );
+    }
+
+    private static class DrawBounds {
+        final float left;
+        final float top;
+        final float width;
+        final float height;
+
+        DrawBounds(float left, float top, float width, float height) {
+            this.left = left;
+            this.top = top;
+            this.width = width;
+            this.height = height;
+        }
+
+        float width() {
+            return width;
+        }
+
+        float height() {
+            return height;
+        }
+    }
+
+    private static class ScanResult {
+        final List<CardScan> cards;
+        final List<DetectedTitleFrame> frames;
+
+        ScanResult(List<CardScan> cards, List<DetectedTitleFrame> frames) {
+            this.cards = cards;
+            this.frames = frames;
+        }
+    }
+
+    private static class DetectedTitleFrame {
+        final TitlePattern pattern;
+        final RectF rect;
+        final boolean inferred;
+
+        DetectedTitleFrame(TitlePattern pattern, RectF rect, boolean inferred) {
+            this.pattern = pattern;
+            this.rect = rect;
+            this.inferred = inferred;
+        }
+    }
+
+    private static class TitlePattern {
+        String name;
+        float left;
+        float top;
+        float right;
+        float bottom;
+        int positives;
+        int negatives;
+        String log;
+
+        TitlePattern(String name, float left, float top, float right, float bottom, int positives, int negatives, String log) {
+            this.name = name;
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+            this.positives = positives;
+            this.negatives = negatives;
+            this.log = log == null || log.isEmpty() ? "Criado." : log;
+        }
+
+        boolean contains(float x, float y) {
+            return x >= left && x <= right && y >= top && y <= bottom;
+        }
+
+        boolean isSimilarTitleLine(RectF rect) {
+            float patternWidth = Math.max(0.01f, right - left);
+            float patternHeight = Math.max(0.01f, bottom - top);
+            float lineWidth = Math.max(0.01f, rect.width());
+            float lineHeight = Math.max(0.01f, rect.height());
+            float patternRatio = patternWidth / patternHeight;
+            float lineRatio = lineWidth / lineHeight;
+            boolean similarHeight = lineHeight >= patternHeight * 0.20f && lineHeight <= patternHeight * 0.95f;
+            boolean similarRatio = lineRatio >= patternRatio * 0.18f && lineRatio <= patternRatio * 1.25f;
+            boolean readableBand = rect.top >= 0.02f && rect.bottom <= 0.96f;
+            return similarHeight && similarRatio && readableBand;
+        }
+
+        int confidence() {
+            int value = (positives * 5) - (negatives * 8);
+            return Math.max(0, Math.min(100, value));
+        }
+
+        void addLog(String entry) {
+            String stamped = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date()) + " - " + entry;
+            log = log == null || log.isEmpty() ? stamped : log + ";" + stamped;
+        }
+
+        String toStorage() {
+            return safe(name) + "\t" + left + "\t" + top + "\t" + right + "\t" + bottom + "\t" + positives + "\t" + negatives + "\t" + safe(log);
+        }
+
+        static TitlePattern fromStorage(String row) {
+            String[] parts = row.split("\\t", -1);
+            if (parts.length < 8) {
+                return null;
+            }
+            try {
+                return new TitlePattern(
+                        parts[0],
+                        Float.parseFloat(parts[1]),
+                        Float.parseFloat(parts[2]),
+                        Float.parseFloat(parts[3]),
+                        Float.parseFloat(parts[4]),
+                        Integer.parseInt(parts[5]),
+                        Integer.parseInt(parts[6]),
+                        parts[7]
+                );
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        private static String safe(String value) {
+            return value == null ? "" : value.replace("\t", " ").replace("\n", " ").replace("\r", " ");
+        }
     }
 
     private static class CardInfo {

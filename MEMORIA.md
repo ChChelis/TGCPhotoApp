@@ -272,3 +272,24 @@
 - Objetivo: verificar se a lista de edições por carta estava completa.
 - Resultado resumido: confirmado que a base atual mistura edições oficiais do Scryfall com poucas variações LigaMagic manuais; isso não resolve várias cartas com múltiplos tratamentos.
 - Próximos cuidados: buscar uma fonte mais completa de LigaMagic ou derivar variantes gerais a partir dos campos de tratamento/impressão do Scryfall.
+
+## 2026-06-22 - Releitura das regras globais
+
+- Comando executado: buscas por `AGENTS.md` no projeto e em locais do usuário; leitura de `C:\Users\GG_0031712\AppData\Roaming\Zed\AGENTS.md`; leitura de `MEMORIA.md`.
+- Objetivo: confirmar se havia regras globais aplicáveis ao projeto atual.
+- Resultado resumido: regras globais encontradas no Zed; elas exigem pt-BR, respostas curtas, Markdown por padrão para arquivos e manutenção desta memória antes/depois de comandos.
+- Próximos cuidados: antes de novos comandos, ler `MEMORIA.md`; depois, registrar objetivo, resultado e cuidados.
+
+## 2026-06-22 - Análise do Alpha 1
+
+- Comando executado: leitura de `MEMORIA.md`; leitura de `TCGPhotoApp.md`; busca no código Java por OCR; leitura do trecho `readPhoto`/`findCards` em `MainActivity.java`.
+- Objetivo: entender como configurar áreas de reconhecimento ou ignorar partes da carta.
+- Resultado resumido: o app atualmente compara cada linha inteira reconhecida pelo ML Kit contra a base, sem usar coordenadas/bounding boxes; isso permite falsos positivos vindos de texto de regras.
+- Próximos cuidados: implementar filtro por região da carta usando `Text.Line.getBoundingBox()` e coordenadas normalizadas antes de consultar a base.
+
+## 2026-06-22 - Alpha 1: padrões de frame
+
+- Comando executado: leitura de `MEMORIA.md`; edição de `MainActivity.java`; instalação temporária de SDK Android 36 local; `gradlew.bat assembleDebug`; remoção da pasta temporária `.android-sdk`.
+- Objetivo: implementar filtro de OCR por região de título, padrões nomeados, revisão pós-foto, reforço positivo/negativo e confiança por padrão.
+- Resultado resumido: build concluída com sucesso; APK gerado em `app/build/outputs/apk/debug/app-debug.apk`; OCR agora usa `Text.Line.getBoundingBox()` antes de consultar a base; padrões ficam em `SharedPreferences` com log e confiança.
+- Próximos cuidados: testar em aparelho real se o frame padrão cobre bem o título; ajustar padrões pelo editor; observar se a regra de região similar está permissiva demais com textos de regras.

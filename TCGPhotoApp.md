@@ -92,3 +92,7 @@ Além disso, acima do botão de tirar foto, abaixo da lista de edições, deve h
 Depois de selecionada uma edição na lista, substituir o texto que fica na visualização pela sigla da edição, que tem no máximo 6 caracteres (ou se tiver mais pode ficar com ... como agora). O campo de número pode ser apenas de dois dígitos, então pode ser menor do que está, para abrir espaço para o campo de qualidade, que agora não mostra nenhuma visualização.
 ### Conclusão MVP
 Agora é possível tirar a foto e reconhecer e cadastrar as informações baseado nas leituras. Próximo passo seria incluir novamente os botões para exportar e compartilhar. Depois talvez alimentar com um formato de CSV da liga e incluir isso como opção para salvamento. Depois talvez precise descobrir quantas fotos cabem e reconhece antes de parar de fazê-lo.
+
+---
+## Alpha 1
+Como eu posso fazer para configurar o aplicativo para áreas ou ignorar certas partes da carta? Porque o título da carta, embora mude de lugar as vezes um pouco, está quase sempre grosseiramente no mesmo lugar, por enquanto é o que estamos usando para checar a base de dados. Meu problema com os testes é que os outros textos da carta, as vezes, estão gerando uma confusão pois existem, inteira ou parcialmente, em nomes de carta na vida do Magic. Preciso conseguir focar o reconhecimento para evitar de ver esses pequenos textos que não são o nome.
