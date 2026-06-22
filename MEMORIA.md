@@ -293,3 +293,10 @@
 - Objetivo: implementar filtro de OCR por região de título, padrões nomeados, revisão pós-foto, reforço positivo/negativo e confiança por padrão.
 - Resultado resumido: build concluída com sucesso; APK gerado em `app/build/outputs/apk/debug/app-debug.apk`; OCR agora usa `Text.Line.getBoundingBox()` antes de consultar a base; padrões ficam em `SharedPreferences` com log e confiança.
 - Próximos cuidados: testar em aparelho real se o frame padrão cobre bem o título; ajustar padrões pelo editor; observar se a regra de região similar está permissiva demais com textos de regras.
+
+## 2026-06-22 - Publicação no GitHub
+
+- Comando executado: leitura de `MEMORIA.md`; `git fetch origin`; `git add`; `git commit -m "Add title frame learning"`; `git push origin main`.
+- Objetivo: subir o projeto atualizado para o repositório GitHub configurado em `origin`.
+- Resultado resumido: commit `ea40c5a` enviado para `https://github.com/ChChelis/TGCPhotoApp.git` na branch `main`.
+- Próximos cuidados: manter `origin/main` sincronizado antes de novos commits e revisar no GitHub se o histórico aparece como esperado.
